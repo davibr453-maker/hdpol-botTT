@@ -1,6 +1,6 @@
 {
   "name": "pf-central-registro",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Pol\u00edcia Federal | Central de Registro",
   "main": "index.js",
   "scripts": {
