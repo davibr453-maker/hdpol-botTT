@@ -43,3 +43,7 @@ O projeto inclui `discloud.config`. Envie o projeto compactado conforme a docume
 - O token do bot continua sendo necessário para autenticação. O ID do servidor é detectado automaticamente pelo comando `/configurar`.
 - O armazenamento inicial é um arquivo JSON local. Confirme que a hospedagem mantém os arquivos persistentes entre reinicializações; para produção com exigência maior de durabilidade, migre para banco de dados persistente.
 - `Agente Formado` está configurado como uma das seis patentes selecionáveis, conforme a lista informada.
+
+## Render
+Crie um Web Service Node, build `npm install`, start `npm start`, health check `/health`. Configure DISCORD_TOKEN em Environment Variables. O servidor HTTP escuta PORT automaticamente. Não configure Interactions Endpoint URL no Discord: esta versão usa Gateway.
+O plano gratuito pode suspender o serviço após inatividade e perder o JSON local. Não é adequado para operação contínua ou registros importantes. Para persistência use hospedagem com disco persistente e configure DATA_DIR para o caminho montado; para operação contínua use instância sem suspensão. Não publique o canal de análise para todos: restrinja-o à equipe autorizada. Teste com uma conta sem privilégios antes de abrir o registro.

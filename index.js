@@ -7,6 +7,7 @@ const {
   MessageFlags, PermissionFlagsBits
 } = require('discord.js');
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 
 if (!process.env.DISCORD_TOKEN) {
@@ -23,15 +24,15 @@ const RANKS = [
   { value: 'agente_especial', label: 'Agente Especial', color: 0x9B59B6, defaultPrefix: 'AE' },
   { value: 'agente_formado', label: 'Agente Formado', color: 0xD4AC0D, defaultPrefix: 'AF' },
 ];
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'hdpol-data.json');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!fs.existsSync(DB_FILE)) fs.writeFileSync(DB_FILE, JSON.stringify({ guilds: {}, applications: {} }, null, 2));
 function readDB() {
   try { return JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
-  catch { return { guilds: {}, applications: {} }; }
+  catch (error) { throw new Error('Falha ao ler armazenamento', { cause: error }); }
 }
-function writeDB(db) { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
+function writeDB(db) { const tmp = DB_FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(db, null, 2)); fs.renameSync(tmp, DB_FILE); }
 function defaultConfig(guildId) {
   return {
     guildId, reviewChannelId: null, registrationChannelId: null,
@@ -198,7 +199,7 @@ client.on('interactionCreate', async interaction => {
 
     if (interaction.isRoleSelectMenu() && interaction.customId === 'admin:reviewers_select') {
       if (!isAdmin(interaction.member)) return interaction.reply({ content: 'Acesso restrito.', flags: MessageFlags.Ephemeral });
-      const db = readDB(); const cfg = getConfig(interaction.guildId, db); cfg.reviewerRoleIds = interaction.values;
+      const db = readDB(); const cfg = getConfig(interaction.guildId, db); cfg.reviewerRoleIds = interaction.values.filter(id => id !== interaction.guildId);
       db.guilds[interaction.guildId] = cfg; writeDB(db);
       return interaction.update({ content: interaction.values.length ? `Equipe aprovadora atualizada: ${interaction.values.map(id => `<@&${id}>`).join(', ')}` : 'Equipe limpa. Somente administradores poderão aprovar/reprovar.', components: [] });
     }
@@ -261,6 +262,7 @@ client.on('interactionCreate', async interaction => {
       if (pending) return interaction.reply({ content: 'Você já tem uma solicitação aguardando análise.', flags: MessageFlags.Ephemeral });
       const qra = clean(interaction.fields.getTextInputValue('qra'), 40);
       const passport = clean(interaction.fields.getTextInputValue('passport'), 20);
+      if (!qra || !passport) return interaction.reply({ content: 'Preencha QRA e passaporte.', flags: MessageFlags.Ephemeral });
       const channel = await interaction.guild.channels.fetch(cfg.reviewChannelId).catch(() => null);
       if (!channel || !channel.isTextBased()) return interaction.reply({ content: 'Canal de análise inválido. Avise a administração.', flags: MessageFlags.Ephemeral });
       const id = makeId();
@@ -286,7 +288,7 @@ client.on('interactionCreate', async interaction => {
 
     if (interaction.isButton() && interaction.customId.startsWith('application:')) {
       const [, action, id] = interaction.customId.split(':'); const db = readDB(); const app = db.applications[id];
-      if (!app || app.status !== 'pending') return interaction.reply({ content: 'Solicitação inexistente ou já analisada.', flags: MessageFlags.Ephemeral });
+      if (!app || app.guildId !== interaction.guildId || app.status !== 'pending') return interaction.reply({ content: 'Solicitação inexistente ou já analisada.', flags: MessageFlags.Ephemeral });
       const cfg = getConfig(app.guildId, db);
       if (!canReview(interaction.member, cfg)) return interaction.reply({ content: 'Você não tem permissão para analisar solicitações.', flags: MessageFlags.Ephemeral });
       if (action === 'approve') {
@@ -294,6 +296,9 @@ client.on('interactionCreate', async interaction => {
         if (!roleId) return interaction.reply({ content: 'O cargo desta patente ainda não foi criado/configurado. Abra /configurar.', flags: MessageFlags.Ephemeral });
         const member = await interaction.guild.members.fetch(app.userId).catch(() => null);
         if (!member) return interaction.reply({ content: 'O candidato não está mais no servidor.', flags: MessageFlags.Ephemeral });
+        const targetRole = await interaction.guild.roles.fetch(roleId).catch(() => null);
+        const baseRole = cfg.baseRoleId ? await interaction.guild.roles.fetch(cfg.baseRoleId).catch(() => null) : null;
+        if (!member.manageable || !targetRole?.editable || (cfg.baseRoleId && !baseRole?.editable)) return interaction.reply({ content: 'Confira a hierarquia de cargos e as permissões do bot.', flags: MessageFlags.Ephemeral });
         const allRankIds = RANKS.map(r => cfg.ranks[r.value]?.roleId).filter(Boolean);
         const oldRoles = member.roles.cache.filter(r => allRankIds.includes(r.id));
         if (oldRoles.size) await member.roles.remove(oldRoles);
@@ -315,7 +320,7 @@ client.on('interactionCreate', async interaction => {
     }
     if (interaction.isModalSubmit() && interaction.customId.startsWith('application:reject_reason:')) {
       const id = interaction.customId.split(':')[2]; const db = readDB(); const app = db.applications[id];
-      if (!app || app.status !== 'pending') return interaction.reply({ content: 'Solicitação inexistente ou já analisada.', flags: MessageFlags.Ephemeral });
+      if (!app || app.guildId !== interaction.guildId || app.status !== 'pending') return interaction.reply({ content: 'Solicitação inexistente ou já analisada.', flags: MessageFlags.Ephemeral });
       const cfg = getConfig(app.guildId, db);
       if (!canReview(interaction.member, cfg)) return interaction.reply({ content: 'Você não tem permissão para analisar solicitações.', flags: MessageFlags.Ephemeral });
       const reason = clean(interaction.fields.getTextInputValue('reason'), 500);
@@ -334,4 +339,10 @@ client.on('interactionCreate', async interaction => {
     }
   }
 });
-client.login(process.env.DISCORD_TOKEN);
+const server = http.createServer((req, res) => {
+  if (!['/', '/health'].includes(req.url)) { res.writeHead(404); return res.end('Not found'); }
+  res.writeHead(client.isReady() ? 200 : 503, {'Content-Type': 'application/json'});
+  res.end(JSON.stringify({ service: 'HDPOL', ready: client.isReady() }));
+});
+server.listen(Number(process.env.PORT || 3000), '0.0.0.0');
+client.login(process.env.DISCORD_TOKEN).catch(error => { console.error('Falha na conexão Discord:', error.message); process.exit(1); });
