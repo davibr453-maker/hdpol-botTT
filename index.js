@@ -15,7 +15,7 @@ if (!process.env.DISCORD_TOKEN) {
   process.exit(1);
 }
 
-const BRAND = 'HDPOL | Sistema de Registro';
+const BRAND = 'Polícia Federal | Central de Registro';
 const RANKS = [
   { value: 'cadete', label: 'Cadete', color: 0x7F8C8D, defaultPrefix: 'CAD' },
   { value: 'agente_informacao', label: 'Agente de Informação', color: 0x3498DB, defaultPrefix: 'AINF' },
@@ -69,10 +69,10 @@ function nicknameFor(cfg, rankValue, qra, passport) {
 function adminEmbed(cfg) {
   const rankLines = RANKS.map(r => {
     const item = cfg.ranks[r.value];
-    const roleText = item.roleId ? `<@&${item.roleId}>` : 'Não criado';
+    const roleText = item.roleId ? `<@&${item.roleId}>` : 'Não vinculado';
     return `• **${r.label}** — prefixo \`${item.prefix}\` — ${roleText}`;
   }).join('\n');
-  return new EmbedBuilder().setColor(0x25304A).setTitle('HDPOL | Painel Administrativo')
+  return new EmbedBuilder().setColor(0x25304A).setTitle('Polícia Federal | Painel Administrativo')
     .setDescription('Configure o sistema diretamente por este painel. As alterações ficam salvas automaticamente.')
     .addFields(
       { name: 'Cargos e prefixos', value: rankLines },
@@ -80,12 +80,12 @@ function adminEmbed(cfg) {
       { name: 'Canal de registro', value: cfg.registrationChannelId ? `<#${cfg.registrationChannelId}>` : 'Não definido', inline: true },
       { name: 'Equipe aprovadora', value: cfg.reviewerRoleIds.length ? cfg.reviewerRoleIds.map(id => `<@&${id}>`).join(', ') : 'Somente administradores', inline: false },
       { name: 'Cargo complementar', value: cfg.baseRoleId ? `<@&${cfg.baseRoleId}>` : 'Nenhum', inline: true }
-    ).setFooter({ text: 'HDPOL • Configuração salva no armazenamento do bot' });
+    ).setFooter({ text: 'Polícia Federal • Configuração salva no armazenamento do bot' });
 }
 function adminRows() {
   return [
     new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('admin:create_roles').setLabel('Criar cargos das patentes').setStyle(ButtonStyle.Success).setEmoji('🛡️'),
+      new ButtonBuilder().setCustomId('admin:create_roles').setLabel('Configurar patentes').setStyle(ButtonStyle.Success).setEmoji('🛡️'),
       new ButtonBuilder().setCustomId('admin:review_channel').setLabel('Canal de análise').setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId('admin:registration_channel').setLabel('Publicar registro').setStyle(ButtonStyle.Primary)
     ),
@@ -101,8 +101,8 @@ function adminRows() {
   ];
 }
 function registrationPayload() {
-  const embed = new EmbedBuilder().setColor(0xD69A35).setTitle('HDPOL | Central de Registro')
-    .setDescription('Secretaria de Segurança Pública — Polícia Federal.\n\nInicie seu registro para selecionar a patente/cargo e preencher seu QRA e passaporte. A solicitação será enviada para aprovação da equipe responsável.')
+  const embed = new EmbedBuilder().setColor(0xD69A35).setTitle('Polícia Federal | Central de Registro')
+    .setDescription('Inicie seu registro para selecionar a patente/cargo e preencher seu QRA e passaporte. A solicitação será enviada para aprovação da equipe responsável.')
     .addFields({ name: 'Formato do nome', value: '`PREFIXO | QRA | PASSAPORTE`' }, { name: 'Aprovação', value: 'Os cargos só serão aplicados após a confirmação da equipe responsável.' })
     .setFooter({ text: BRAND });
   return { embeds: [embed], components: [new ActionRowBuilder().addComponents(
@@ -111,15 +111,15 @@ function registrationPayload() {
 }
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] });
 const commands = [
-  new SlashCommandBuilder().setName('configurar').setDescription('Abre o painel administrativo da HDPOL.').setDMPermission(false).toJSON(),
-  new SlashCommandBuilder().setName('painel-admin').setDescription('Abre o painel administrativo da HDPOL.').setDMPermission(false).toJSON()
+  new SlashCommandBuilder().setName('configurar').setDescription('Abre o painel administrativo da Polícia Federal.').setDMPermission(false).toJSON(),
+  new SlashCommandBuilder().setName('painel-admin').setDescription('Abre o painel administrativo da Polícia Federal.').setDMPermission(false).toJSON()
 ];
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
   await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
 }
 client.once('ready', async () => {
-  console.log(`HDPOL conectado como ${client.user.tag}`);
+  console.log(`Polícia Federal conectado como ${client.user.tag}`);
   try { await registerCommands(); console.log('Comandos globais registrados.'); }
   catch (e) { console.error('Falha ao registrar comandos:', e); }
 });
@@ -143,20 +143,8 @@ client.on('interactionCreate', async interaction => {
       const action = interaction.customId.split(':')[1];
       if (action === 'refresh') return interaction.update({ embeds: [adminEmbed(cfg)], components: adminRows() });
       if (action === 'create_roles') {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const guild = interaction.guild;
-        const me = await guild.members.fetchMe();
-        if (!me.permissions.has(PermissionFlagsBits.ManageRoles)) return interaction.editReply('Preciso da permissão **Gerenciar cargos**.');
-        const results = [];
-        for (const rank of RANKS) {
-          let role = cfg.ranks[rank.value].roleId ? await guild.roles.fetch(cfg.ranks[rank.value].roleId).catch(() => null) : null;
-          if (!role) role = guild.roles.cache.find(r => r.name.toLowerCase() === rank.label.toLowerCase()) || null;
-          if (!role) role = await guild.roles.create({ name: rank.label, color: rank.color, reason: 'Configuração automática HDPOL' });
-          cfg.ranks[rank.value].roleId = role.id;
-          results.push(`• ${rank.label}: ${role}`);
-        }
-        db.guilds[interaction.guildId] = cfg; writeDB(db);
-        return interaction.editReply(`Cargos criados/localizados e vinculados:\n${results.join('\n')}\n\nSe algum cargo não aparecer para atribuição, mova o cargo do bot acima deles na lista de cargos.`);
+        const menu = new StringSelectMenuBuilder().setCustomId('admin:rank_pick').setPlaceholder('Escolha uma patente').addOptions(RANKS.map(r => ({label:r.label,value:r.value,description:cfg.ranks[r.value].roleId ? 'Cargo vinculado' : 'Pendente de configuração'})));
+        return interaction.reply({content:'Escolha uma patente para vincular a um cargo existente. Repita para as seis patentes.',components:[new ActionRowBuilder().addComponents(menu)],flags:MessageFlags.Ephemeral});
       }
       if (action === 'review_channel' || action === 'registration_channel') {
         const menu = new ChannelSelectMenuBuilder().setCustomId(`admin:channel:${action}`).setPlaceholder('Selecione um canal de texto').setChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1);
@@ -195,6 +183,24 @@ client.on('interactionCreate', async interaction => {
         return interaction.update({ content: `Painel de registro publicado em ${channel}.`, components: [] });
       }
       return interaction.update({ content: `Canal de análise definido: <#${channelId}>.`, components: [] });
+    }
+
+    if (interaction.isStringSelectMenu() && interaction.customId === 'admin:rank_pick') {
+      if (!isAdmin(interaction.member)) return interaction.reply({content:'Acesso restrito.',flags:MessageFlags.Ephemeral});
+      const rank = rankByValue(interaction.values[0]);
+      const menu = new RoleSelectMenuBuilder().setCustomId(`admin:rank_role:${rank.value}`).setPlaceholder('Selecione o cargo existente').setMinValues(1).setMaxValues(1);
+      return interaction.update({content:`Selecione o cargo existente para **${rank.label}**:`,components:[new ActionRowBuilder().addComponents(menu)]});
+    }
+    if (interaction.isRoleSelectMenu() && interaction.customId.startsWith('admin:rank_role:')) {
+      if (!isAdmin(interaction.member)) return interaction.reply({content:'Acesso restrito.',flags:MessageFlags.Ephemeral});
+      const rank = rankByValue(interaction.customId.split(':')[2]);
+      const role = await interaction.guild.roles.fetch(interaction.values[0]);
+      if (!rank || !role || role.id === interaction.guildId || role.managed || !role.editable) return interaction.reply({content:'Cargo inválido ou acima do bot. Escolha um cargo comum que o bot possa gerenciar.',flags:MessageFlags.Ephemeral});
+      if (role.permissions.has(PermissionFlagsBits.Administrator) || role.permissions.has(PermissionFlagsBits.ManageRoles)) return interaction.reply({content:'Por segurança, não vincule cargos com Administrador ou Gerenciar cargos ao registro público.',flags:MessageFlags.Ephemeral});
+      const db = readDB(); const cfg = getConfig(interaction.guildId,db);
+      if (RANKS.some(r => r.value !== rank.value && cfg.ranks[r.value].roleId === role.id)) return interaction.reply({content:'Este cargo já está vinculado a outra patente.',flags:MessageFlags.Ephemeral});
+      cfg.ranks[rank.value].roleId = role.id; writeDB(db);
+      return interaction.update({content:`**${rank.label}** vinculada a ${role}. Configure as demais patentes abaixo.`,embeds:[adminEmbed(cfg)],components:adminRows()});
     }
 
     if (interaction.isRoleSelectMenu() && interaction.customId === 'admin:reviewers_select') {
@@ -248,7 +254,7 @@ client.on('interactionCreate', async interaction => {
     }
     if (interaction.isStringSelectMenu() && interaction.customId === 'registration:rank') {
       const rank = rankByValue(interaction.values[0]);
-      const modal = new ModalBuilder().setCustomId(`registration:form:${rank.value}`).setTitle('HDPOL | Registro');
+      const modal = new ModalBuilder().setCustomId(`registration:form:${rank.value}`).setTitle('Polícia Federal | Registro');
       const qra = new TextInputBuilder().setCustomId('qra').setLabel('QRA').setPlaceholder('Ex.: SAÍK SEVEN\'ONE').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(40);
       const pass = new TextInputBuilder().setCustomId('passport').setLabel('Passaporte').setPlaceholder('Ex.: 36006').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20);
       modal.addComponents(new ActionRowBuilder().addComponents(qra), new ActionRowBuilder().addComponents(pass));
@@ -267,7 +273,7 @@ client.on('interactionCreate', async interaction => {
       if (!channel || !channel.isTextBased()) return interaction.reply({ content: 'Canal de análise inválido. Avise a administração.', flags: MessageFlags.Ephemeral });
       const id = makeId();
       const app = { id, guildId: interaction.guildId, userId: interaction.user.id, qra, passport, rank: rankValue, rankLabel: rank.label, status: 'pending', createdAt: new Date().toISOString() };
-      const embed = new EmbedBuilder().setColor(0xD69A35).setTitle('HDPOL | Nova solicitação de registro')
+      const embed = new EmbedBuilder().setColor(0xD69A35).setTitle('Polícia Federal | Nova solicitação de registro')
         .setThumbnail(interaction.user.displayAvatarURL())
         .addFields(
           { name: 'Candidato', value: `${interaction.user} (\`${interaction.user.id}\`)` },
@@ -283,7 +289,7 @@ client.on('interactionCreate', async interaction => {
       const reviewMessage = await channel.send({ embeds: [embed], components: [buttons] });
       app.reviewMessageId = reviewMessage.id; app.reviewChannelId = channel.id;
       db.applications[id] = app; writeDB(db);
-      return interaction.reply({ embeds: [new EmbedBuilder().setColor(0x3BA55C).setTitle('HDPOL | Registro enviado').setDescription('Sua solicitação foi enviada para aprovação da equipe responsável. Você será notificado quando houver uma decisão.').addFields({ name: 'Patente/Cargo', value: rank.label })], flags: MessageFlags.Ephemeral });
+      return interaction.reply({ embeds: [new EmbedBuilder().setColor(0x3BA55C).setTitle('Polícia Federal | Registro enviado').setDescription('Sua solicitação foi enviada para aprovação da equipe responsável. Você será notificado quando houver uma decisão.').addFields({ name: 'Patente/Cargo', value: rank.label })], flags: MessageFlags.Ephemeral });
     }
 
     if (interaction.isButton() && interaction.customId.startsWith('application:')) {
@@ -298,18 +304,30 @@ client.on('interactionCreate', async interaction => {
         if (!member) return interaction.reply({ content: 'O candidato não está mais no servidor.', flags: MessageFlags.Ephemeral });
         const targetRole = await interaction.guild.roles.fetch(roleId).catch(() => null);
         const baseRole = cfg.baseRoleId ? await interaction.guild.roles.fetch(cfg.baseRoleId).catch(() => null) : null;
-        if (!member.manageable || !targetRole?.editable || (cfg.baseRoleId && !baseRole?.editable)) return interaction.reply({ content: 'Confira a hierarquia de cargos e as permissões do bot.', flags: MessageFlags.Ephemeral });
+        const me = await interaction.guild.members.fetchMe();
+        const fail = content => interaction.reply({content,flags:MessageFlags.Ephemeral});
+        if (!me.permissions.has(PermissionFlagsBits.ManageRoles)) return fail('O bot não possui Gerenciar cargos.');
+        if (!targetRole?.editable || targetRole.managed) return fail('O cargo da patente não existe ou está acima do bot.');
+        if (cfg.baseRoleId && (!baseRole?.editable || baseRole.managed)) return fail('O cargo complementar não existe ou está acima do bot.');
+        if ([targetRole,baseRole].filter(Boolean).some(r => r.permissions.has(PermissionFlagsBits.Administrator) || r.permissions.has(PermissionFlagsBits.ManageRoles))) return fail('Cargo de registro com permissões administrativas: revise a configuração.');
         const allRankIds = RANKS.map(r => cfg.ranks[r.value]?.roleId).filter(Boolean);
-        const oldRoles = member.roles.cache.filter(r => allRankIds.includes(r.id));
-        if (oldRoles.size) await member.roles.remove(oldRoles);
-        await member.roles.add(roleId);
-        if (cfg.baseRoleId) await member.roles.add(cfg.baseRoleId);
-        await member.setNickname(nicknameFor(cfg, app.rank, app.qra, app.passport));
-        app.status = 'approved'; app.reviewerId = interaction.user.id; app.reviewedAt = new Date().toISOString(); writeDB(db);
-        const done = EmbedBuilder.from(interaction.message.embeds[0]).setColor(0x3BA55C).addFields({ name: 'Resultado', value: `Aprovado por ${interaction.user}` });
+        const oldRoles = member.roles.cache.filter(r => allRankIds.includes(r.id) && r.id !== roleId && r.id !== cfg.baseRoleId);
+        if (oldRoles.some(r => !r.editable)) return fail('Uma patente anterior do candidato está acima do bot e não pode ser removida.');
+        await interaction.deferReply({flags:MessageFlags.Ephemeral});
+        try {
+          await member.roles.add([...new Set([roleId,cfg.baseRoleId].filter(Boolean))]);
+          if (oldRoles.size) await member.roles.remove([...oldRoles.keys()]);
+        } catch (e) { console.error(e); return interaction.editReply(`Falha ao aplicar cargos (Discord: ${e.code || 'erro desconhecido'}). Confira os cargos atuais do candidato antes de tentar novamente.`); }
+        let nicknameOK = false;
+        if (member.manageable && me.permissions.has(PermissionFlagsBits.ManageNicknames)) {
+          try { await member.setNickname(nicknameFor(cfg, app.rank, app.qra, app.passport)); nicknameOK = true; } catch(e) { console.error('Apelido:',e); }
+        }
+        app.status = 'approved'; app.reviewerId = interaction.user.id; app.reviewedAt = new Date().toISOString(); app.nicknameUpdated = nicknameOK;
+        const latest = readDB(); latest.applications[id] = app; writeDB(latest);
+        const done = EmbedBuilder.from(interaction.message.embeds[0]).setColor(0x3BA55C).addFields({ name: 'Resultado', value: `Aprovado por ${interaction.user}\nApelido: ${nicknameOK ? "atualizado" : "não alterado; ajuste manual necessário"}` });
         await interaction.message.edit({ embeds: [done], components: [] });
-        await member.send(`Sua solicitação para a HDPOL foi **aprovada**! Patente: **${rank.label}**.`).catch(() => {});
-        return interaction.reply({ content: `Solicitação aprovada. Cargo e apelido atualizados para ${member}.`, flags: MessageFlags.Ephemeral });
+        await member.send(`Sua solicitação para a Polícia Federal foi **aprovada**! Patente: **${rank.label}**.`).catch(() => {});
+        return interaction.editReply(`Solicitação aprovada. Cargos atualizados para ${member}. ${nicknameOK ? "Apelido atualizado." : "O Discord não permitiu alterar o apelido; ajuste manualmente."}`);
       }
       if (action === 'reject') {
         const modal = new ModalBuilder().setCustomId(`application:reject_reason:${id}`).setTitle('Reprovar solicitação');
@@ -329,11 +347,12 @@ client.on('interactionCreate', async interaction => {
       const message = channel ? await channel.messages.fetch(app.reviewMessageId).catch(() => null) : null;
       if (message) await message.edit({ embeds: [EmbedBuilder.from(message.embeds[0]).setColor(0xED4245).addFields({ name: 'Resultado', value: `Reprovado por ${interaction.user}\n**Motivo:** ${reason}` })], components: [] });
       const member = await interaction.guild.members.fetch(app.userId).catch(() => null);
-      if (member) await member.send(`Sua solicitação para a HDPOL foi **reprovada**.\nMotivo: ${reason}`).catch(() => {});
+      if (member) await member.send(`Sua solicitação para a Polícia Federal foi **reprovada**.\nMotivo: ${reason}`).catch(() => {});
       return interaction.reply({ content: 'Solicitação reprovada. O candidato será avisado por mensagem privada, se puder recebê-la.', flags: MessageFlags.Ephemeral });
     }
   } catch (error) {
     console.error('Erro em interação:', error);
+    if (interaction.isRepliable() && interaction.deferred) await interaction.editReply('Ocorreu um erro. Consulte os logs e confira o estado do registro antes de repetir.').catch(() => {});
     if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
       await interaction.reply({ content: 'Ocorreu um erro. Confira as permissões do bot e avise a administração.', flags: MessageFlags.Ephemeral }).catch(() => {});
     }
@@ -342,7 +361,7 @@ client.on('interactionCreate', async interaction => {
 const server = http.createServer((req, res) => {
   if (!['/', '/health'].includes(req.url)) { res.writeHead(404); return res.end('Not found'); }
   res.writeHead(client.isReady() ? 200 : 503, {'Content-Type': 'application/json'});
-  res.end(JSON.stringify({ service: 'HDPOL', ready: client.isReady() }));
+  res.end(JSON.stringify({ service: 'Polícia Federal', ready: client.isReady() }));
 });
 server.listen(Number(process.env.PORT || 3000), '0.0.0.0');
 client.login(process.env.DISCORD_TOKEN).catch(error => { console.error('Falha na conexão Discord:', error.message); process.exit(1); });

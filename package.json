@@ -1,7 +1,7 @@
 {
-  "name": "hdpol-sistema-registro",
-  "version": "2.1.0",
-  "description": "Bot Discord HDPOL com painel administrativo e registro automatizado",
+  "name": "pf-central-registro",
+  "version": "3.0.0",
+  "description": "Pol\u00edcia Federal | Central de Registro",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
