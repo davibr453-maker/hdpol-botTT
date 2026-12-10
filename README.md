@@ -1,1 +1,45 @@
-# hdpol-botTT
+# HDPOL | Sistema de Registro — Painel administrativo
+
+Bot Discord exclusivo da Polícia Federal (HDPOL), com configuração feita por menus e botões dentro do Discord.
+
+## O que o bot faz
+- `/configurar` ou `/painel-admin`: abre o painel administrativo (somente administradores do servidor).
+- Identifica e salva automaticamente o ID do servidor em que o comando foi usado.
+- Cria os seis cargos de patente: Cadete, Agente de Informação, Agente Júnior, Agente Sênior, Agente Especial e Agente Formado.
+- Permite escolher o canal de análise e publicar o painel de registro em um canal selecionado.
+- Permite escolher cargos autorizados a aprovar/reprovar e um cargo complementar opcional.
+- Permite editar o prefixo de cada patente e o formato do apelido no próprio Discord.
+- Formulário de registro com QRA e passaporte.
+- Aprovação/reprovação com motivo, atribuição de cargo, apelido automático e DM ao candidato.
+- Impede mais de uma solicitação pendente por pessoa no mesmo servidor.
+- Salva configurações e solicitações em `data/hdpol-data.json`.
+
+## Instalação
+1. Crie a aplicação em https://discord.com/developers/applications e adicione um bot.
+2. Copie o token e configure-o como variável privada `DISCORD_TOKEN` na hospedagem. Não compartilhe o token.
+3. Convide o bot usando os escopos `bot` e `applications.commands`.
+4. Permissões necessárias: Manage Roles, Manage Nicknames, Send Messages, Embed Links, Read Message History e Use Application Commands.
+5. Na página Bot do Developer Portal, ative **Server Members Intent**.
+6. No servidor, deixe o cargo do bot acima dos seis cargos de patente e de qualquer cargo que ele precise atribuir.
+7. Instale as dependências com `npm install` e execute `npm start`.
+
+## Configuração dentro do Discord
+1. Use `/configurar` no servidor (precisa ser administrador).
+2. Clique em **Criar cargos das patentes**.
+3. Escolha o **Canal de análise**.
+4. Escolha a **Equipe aprovadora** (se nenhum cargo for selecionado, somente administradores podem aprovar).
+5. Opcionalmente escolha o **Cargo complementar**.
+6. Edite os **Prefixos** e o **Formato do apelido**.
+7. Clique em **Publicar registro** e selecione o canal público.
+
+Formato de apelido padrão: `{prefix} | {qra} | {passaporte}`. O Discord limita apelidos a 32 caracteres. Os placeholders obrigatórios são `{prefix}`, `{qra}` e `{passaporte}`.
+
+## Discloud
+O projeto inclui `discloud.config`. Envie o projeto compactado conforme a documentação da Discloud e configure `DISCORD_TOKEN` como variável/segredo de ambiente no painel da hospedagem. Não coloque o token em repositório público.
+
+## Observações importantes
+- O bot precisa ter Manage Roles e Manage Nicknames e seu cargo deve estar acima dos cargos gerenciados.
+- A criação de cargos é feita pelo bot; não precisa informar IDs de cargos/canais no código.
+- O token do bot continua sendo necessário para autenticação. O ID do servidor é detectado automaticamente pelo comando `/configurar`.
+- O armazenamento inicial é um arquivo JSON local. Confirme que a hospedagem mantém os arquivos persistentes entre reinicializações; para produção com exigência maior de durabilidade, migre para banco de dados persistente.
+- `Agente Formado` está configurado como uma das seis patentes selecionáveis, conforme a lista informada.

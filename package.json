@@ -1,0 +1,9 @@
+{
+  "name": "hdpol-sistema-registro",
+  "version": "2.0.0",
+  "description": "Bot Discord HDPOL com painel administrativo e registro automatizado",
+  "main": "index.js",
+  "scripts": { "start": "node index.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "discord.js": "^14.28.1", "dotenv": "^16.4.7" }
+}

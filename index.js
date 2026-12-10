@@ -1,0 +1,337 @@
+require('dotenv').config();
+const {
+  Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
+  EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+  StringSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
+  ChannelSelectMenuBuilder, RoleSelectMenuBuilder, ChannelType,
+  MessageFlags, PermissionFlagsBits
+} = require('discord.js');
+const fs = require('node:fs');
+const path = require('node:path');
+
+if (!process.env.DISCORD_TOKEN) {
+  console.error('Configure DISCORD_TOKEN nas variáveis privadas da hospedagem.');
+  process.exit(1);
+}
+
+const BRAND = 'HDPOL | Sistema de Registro';
+const RANKS = [
+  { value: 'cadete', label: 'Cadete', color: 0x7F8C8D, defaultPrefix: 'CAD' },
+  { value: 'agente_informacao', label: 'Agente de Informação', color: 0x3498DB, defaultPrefix: 'AINF' },
+  { value: 'agente_junior', label: 'Agente Júnior', color: 0x2ECC71, defaultPrefix: 'AJ' },
+  { value: 'agente_senior', label: 'Agente Sênior', color: 0x1F8B4C, defaultPrefix: 'AS' },
+  { value: 'agente_especial', label: 'Agente Especial', color: 0x9B59B6, defaultPrefix: 'AE' },
+  { value: 'agente_formado', label: 'Agente Formado', color: 0xD4AC0D, defaultPrefix: 'AF' },
+];
+const DATA_DIR = path.join(__dirname, 'data');
+const DB_FILE = path.join(DATA_DIR, 'hdpol-data.json');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+if (!fs.existsSync(DB_FILE)) fs.writeFileSync(DB_FILE, JSON.stringify({ guilds: {}, applications: {} }, null, 2));
+function readDB() {
+  try { return JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
+  catch { return { guilds: {}, applications: {} }; }
+}
+function writeDB(db) { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
+function defaultConfig(guildId) {
+  return {
+    guildId, reviewChannelId: null, registrationChannelId: null,
+    reviewerRoleIds: [], baseRoleId: null,
+    ranks: Object.fromEntries(RANKS.map(r => [r.value, { roleId: null, prefix: r.defaultPrefix }])),
+    nicknameFormat: '{prefix} | {qra} | {passaporte}',
+    configuredAt: new Date().toISOString()
+  };
+}
+function getConfig(guildId, db = readDB()) {
+  if (!db.guilds[guildId]) db.guilds[guildId] = defaultConfig(guildId);
+  const cfg = db.guilds[guildId];
+  for (const r of RANKS) {
+    if (!cfg.ranks) cfg.ranks = {};
+    if (!cfg.ranks[r.value]) cfg.ranks[r.value] = { roleId: null, prefix: r.defaultPrefix };
+    if (!cfg.ranks[r.value].prefix) cfg.ranks[r.value].prefix = r.defaultPrefix;
+  }
+  return cfg;
+}
+function clean(value, max = 80) { return String(value || '').trim().replace(/[\r\n\t]/g, ' ').slice(0, max); }
+function makeId() { return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`; }
+function rankByValue(value) { return RANKS.find(r => r.value === value); }
+function isAdmin(member) { return !!member && member.permissions.has(PermissionFlagsBits.Administrator); }
+function canReview(member, cfg) {
+  return isAdmin(member) || cfg.reviewerRoleIds.some(id => member.roles.cache.has(id));
+}
+function nicknameFor(cfg, rankValue, qra, passport) {
+  const rank = rankByValue(rankValue);
+  const prefix = cfg.ranks[rankValue]?.prefix || rank.defaultPrefix;
+  return cfg.nicknameFormat
+    .replaceAll('{prefix}', prefix).replaceAll('{qra}', qra).replaceAll('{passaporte}', passport)
+    .slice(0, 32);
+}
+function adminEmbed(cfg) {
+  const rankLines = RANKS.map(r => {
+    const item = cfg.ranks[r.value];
+    const roleText = item.roleId ? `<@&${item.roleId}>` : 'Não criado';
+    return `• **${r.label}** — prefixo \`${item.prefix}\` — ${roleText}`;
+  }).join('\n');
+  return new EmbedBuilder().setColor(0x25304A).setTitle('HDPOL | Painel Administrativo')
+    .setDescription('Configure o sistema diretamente por este painel. As alterações ficam salvas automaticamente.')
+    .addFields(
+      { name: 'Cargos e prefixos', value: rankLines },
+      { name: 'Canal de análise', value: cfg.reviewChannelId ? `<#${cfg.reviewChannelId}>` : 'Não definido', inline: true },
+      { name: 'Canal de registro', value: cfg.registrationChannelId ? `<#${cfg.registrationChannelId}>` : 'Não definido', inline: true },
+      { name: 'Equipe aprovadora', value: cfg.reviewerRoleIds.length ? cfg.reviewerRoleIds.map(id => `<@&${id}>`).join(', ') : 'Somente administradores', inline: false },
+      { name: 'Cargo complementar', value: cfg.baseRoleId ? `<@&${cfg.baseRoleId}>` : 'Nenhum', inline: true }
+    ).setFooter({ text: 'HDPOL • Configuração salva no armazenamento do bot' });
+}
+function adminRows() {
+  return [
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('admin:create_roles').setLabel('Criar cargos das patentes').setStyle(ButtonStyle.Success).setEmoji('🛡️'),
+      new ButtonBuilder().setCustomId('admin:review_channel').setLabel('Canal de análise').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId('admin:registration_channel').setLabel('Publicar registro').setStyle(ButtonStyle.Primary)
+    ),
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('admin:reviewers').setLabel('Equipe aprovadora').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('admin:base_role').setLabel('Cargo complementar').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('admin:prefix').setLabel('Editar prefixos').setStyle(ButtonStyle.Secondary)
+    ),
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('admin:nickname_format').setLabel('Formato do apelido').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('admin:refresh').setLabel('Atualizar painel').setStyle(ButtonStyle.Secondary).setEmoji('🔄')
+    )
+  ];
+}
+function registrationPayload() {
+  const embed = new EmbedBuilder().setColor(0xD69A35).setTitle('HDPOL | Central de Registro')
+    .setDescription('Secretaria de Segurança Pública — Polícia Federal.\n\nInicie seu registro para selecionar a patente/cargo e preencher seu QRA e passaporte. A solicitação será enviada para aprovação da equipe responsável.')
+    .addFields({ name: 'Formato do nome', value: '`PREFIXO | QRA | PASSAPORTE`' }, { name: 'Aprovação', value: 'Os cargos só serão aplicados após a confirmação da equipe responsável.' })
+    .setFooter({ text: BRAND });
+  return { embeds: [embed], components: [new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('registration:start').setLabel('Iniciar registro').setStyle(ButtonStyle.Primary)
+  )] };
+}
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] });
+const commands = [
+  new SlashCommandBuilder().setName('configurar').setDescription('Abre o painel administrativo da HDPOL.').setDMPermission(false).toJSON(),
+  new SlashCommandBuilder().setName('painel-admin').setDescription('Abre o painel administrativo da HDPOL.').setDMPermission(false).toJSON()
+];
+async function registerCommands() {
+  const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
+  await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
+}
+client.once('ready', async () => {
+  console.log(`HDPOL conectado como ${client.user.tag}`);
+  try { await registerCommands(); console.log('Comandos globais registrados.'); }
+  catch (e) { console.error('Falha ao registrar comandos:', e); }
+});
+
+client.on('interactionCreate', async interaction => {
+  try {
+    if (interaction.isChatInputCommand()) {
+      if (!interaction.guild || !isAdmin(interaction.member)) {
+        return interaction.reply({ content: 'Somente administradores do servidor podem abrir este painel.', flags: MessageFlags.Ephemeral });
+      }
+      const db = readDB();
+      const cfg = getConfig(interaction.guildId, db); // O servidor é detectado automaticamente aqui.
+      writeDB(db);
+      await interaction.reply({ embeds: [adminEmbed(cfg)], components: adminRows(), flags: MessageFlags.Ephemeral });
+      return;
+    }
+
+    if (interaction.isButton() && interaction.customId.startsWith('admin:')) {
+      if (!interaction.guild || !isAdmin(interaction.member)) return interaction.reply({ content: 'Acesso restrito aos administradores.', flags: MessageFlags.Ephemeral });
+      const db = readDB(); const cfg = getConfig(interaction.guildId, db); writeDB(db);
+      const action = interaction.customId.split(':')[1];
+      if (action === 'refresh') return interaction.update({ embeds: [adminEmbed(cfg)], components: adminRows() });
+      if (action === 'create_roles') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const guild = interaction.guild;
+        const me = await guild.members.fetchMe();
+        if (!me.permissions.has(PermissionFlagsBits.ManageRoles)) return interaction.editReply('Preciso da permissão **Gerenciar cargos**.');
+        const results = [];
+        for (const rank of RANKS) {
+          let role = cfg.ranks[rank.value].roleId ? await guild.roles.fetch(cfg.ranks[rank.value].roleId).catch(() => null) : null;
+          if (!role) role = guild.roles.cache.find(r => r.name.toLowerCase() === rank.label.toLowerCase()) || null;
+          if (!role) role = await guild.roles.create({ name: rank.label, color: rank.color, reason: 'Configuração automática HDPOL' });
+          cfg.ranks[rank.value].roleId = role.id;
+          results.push(`• ${rank.label}: ${role}`);
+        }
+        db.guilds[interaction.guildId] = cfg; writeDB(db);
+        return interaction.editReply(`Cargos criados/localizados e vinculados:\n${results.join('\n')}\n\nSe algum cargo não aparecer para atribuição, mova o cargo do bot acima deles na lista de cargos.`);
+      }
+      if (action === 'review_channel' || action === 'registration_channel') {
+        const menu = new ChannelSelectMenuBuilder().setCustomId(`admin:channel:${action}`).setPlaceholder('Selecione um canal de texto').setChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1);
+        return interaction.reply({ content: action === 'review_channel' ? 'Escolha o canal privado onde a equipe analisará os pedidos:' : 'Escolha onde publicar o painel de registro:', components: [new ActionRowBuilder().addComponents(menu)], flags: MessageFlags.Ephemeral });
+      }
+      if (action === 'reviewers') {
+        const menu = new RoleSelectMenuBuilder().setCustomId('admin:reviewers_select').setPlaceholder('Selecione cargos autorizados').setMinValues(0).setMaxValues(10);
+        return interaction.reply({ content: 'Selecione os cargos que poderão aprovar e reprovar. Se deixar vazio, somente administradores poderão decidir:', components: [new ActionRowBuilder().addComponents(menu)], flags: MessageFlags.Ephemeral });
+      }
+      if (action === 'base_role') {
+        const menu = new RoleSelectMenuBuilder().setCustomId('admin:base_role_select').setPlaceholder('Selecione um cargo complementar').setMinValues(1).setMaxValues(1);
+        return interaction.reply({ content: 'Selecione o cargo adicional que será entregue a todo aprovado:', components: [new ActionRowBuilder().addComponents(menu)], flags: MessageFlags.Ephemeral });
+      }
+      if (action === 'prefix') {
+        const menu = new StringSelectMenuBuilder().setCustomId('admin:prefix_rank').setPlaceholder('Escolha a patente para editar o prefixo').addOptions(RANKS.map(r => ({ label: r.label, value: r.value, description: `Prefixo atual: ${cfg.ranks[r.value].prefix}` })));
+        return interaction.reply({ content: 'Escolha qual prefixo deseja alterar:', components: [new ActionRowBuilder().addComponents(menu)], flags: MessageFlags.Ephemeral });
+      }
+      if (action === 'nickname_format') {
+        const modal = new ModalBuilder().setCustomId('admin:nickname_modal').setTitle('Formato do apelido');
+        const field = new TextInputBuilder().setCustomId('format').setLabel('Modelo (máximo 32 caracteres finais)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(80).setValue(cfg.nicknameFormat);
+        modal.addComponents(new ActionRowBuilder().addComponents(field));
+        return interaction.showModal(modal);
+      }
+    }
+
+    if (interaction.isChannelSelectMenu() && interaction.customId.startsWith('admin:channel:')) {
+      if (!isAdmin(interaction.member)) return interaction.reply({ content: 'Acesso restrito.', flags: MessageFlags.Ephemeral });
+      const db = readDB(); const cfg = getConfig(interaction.guildId, db); const channelId = interaction.values[0];
+      const action = interaction.customId.split(':')[2];
+      if (action === 'review_channel') cfg.reviewChannelId = channelId;
+      if (action === 'registration_channel') cfg.registrationChannelId = channelId;
+      db.guilds[interaction.guildId] = cfg; writeDB(db);
+      if (action === 'registration_channel') {
+        const channel = await interaction.guild.channels.fetch(channelId);
+        await channel.send(registrationPayload());
+        return interaction.update({ content: `Painel de registro publicado em ${channel}.`, components: [] });
+      }
+      return interaction.update({ content: `Canal de análise definido: <#${channelId}>.`, components: [] });
+    }
+
+    if (interaction.isRoleSelectMenu() && interaction.customId === 'admin:reviewers_select') {
+      if (!isAdmin(interaction.member)) return interaction.reply({ content: 'Acesso restrito.', flags: MessageFlags.Ephemeral });
+      const db = readDB(); const cfg = getConfig(interaction.guildId, db); cfg.reviewerRoleIds = interaction.values;
+      db.guilds[interaction.guildId] = cfg; writeDB(db);
+      return interaction.update({ content: interaction.values.length ? `Equipe aprovadora atualizada: ${interaction.values.map(id => `<@&${id}>`).join(', ')}` : 'Equipe limpa. Somente administradores poderão aprovar/reprovar.', components: [] });
+    }
+    if (interaction.isRoleSelectMenu() && interaction.customId === 'admin:base_role_select') {
+      if (!isAdmin(interaction.member)) return interaction.reply({ content: 'Acesso restrito.', flags: MessageFlags.Ephemeral });
+      const db = readDB(); const cfg = getConfig(interaction.guildId, db); cfg.baseRoleId = interaction.values[0];
+      db.guilds[interaction.guildId] = cfg; writeDB(db);
+      return interaction.update({ content: `Cargo complementar definido: <@&${cfg.baseRoleId}>.`, components: [] });
+    }
+
+    if (interaction.isStringSelectMenu() && interaction.customId === 'admin:prefix_rank') {
+      if (!isAdmin(interaction.member)) return interaction.reply({ content: 'Acesso restrito.', flags: MessageFlags.Ephemeral });
+      const rank = rankByValue(interaction.values[0]); const db = readDB(); const cfg = getConfig(interaction.guildId, db);
+      const modal = new ModalBuilder().setCustomId(`admin:prefix_modal:${rank.value}`).setTitle(`Prefixo: ${rank.label}`);
+      const field = new TextInputBuilder().setCustomId('prefix').setLabel('Novo prefixo').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(10).setValue(cfg.ranks[rank.value].prefix);
+      modal.addComponents(new ActionRowBuilder().addComponents(field));
+      return interaction.showModal(modal);
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('admin:prefix_modal:')) {
+      if (!isAdmin(interaction.member)) return interaction.reply({ content: 'Acesso restrito.', flags: MessageFlags.Ephemeral });
+      const rankValue = interaction.customId.split(':')[2]; const rank = rankByValue(rankValue);
+      const prefix = clean(interaction.fields.getTextInputValue('prefix'), 10);
+      if (!rank || !prefix) return interaction.reply({ content: 'Prefixo inválido.', flags: MessageFlags.Ephemeral });
+      const db = readDB(); const cfg = getConfig(interaction.guildId, db); cfg.ranks[rankValue].prefix = prefix;
+      db.guilds[interaction.guildId] = cfg; writeDB(db);
+      return interaction.reply({ content: `Prefixo de **${rank.label}** atualizado para \`${prefix}\`.`, flags: MessageFlags.Ephemeral });
+    }
+    if (interaction.isModalSubmit() && interaction.customId === 'admin:nickname_modal') {
+      if (!isAdmin(interaction.member)) return interaction.reply({ content: 'Acesso restrito.', flags: MessageFlags.Ephemeral });
+      const format = clean(interaction.fields.getTextInputValue('format'), 80);
+      if (!format.includes('{qra}') || !format.includes('{passaporte}') || !format.includes('{prefix}')) {
+        return interaction.reply({ content: 'O formato precisa conter {prefix}, {qra} e {passaporte}.', flags: MessageFlags.Ephemeral });
+      }
+      const db = readDB(); const cfg = getConfig(interaction.guildId, db); cfg.nicknameFormat = format;
+      db.guilds[interaction.guildId] = cfg; writeDB(db);
+      return interaction.reply({ content: `Formato do apelido salvo: \`${format}\``, flags: MessageFlags.Ephemeral });
+    }
+
+    if (interaction.isButton() && interaction.customId === 'registration:start') {
+      const db = readDB(); const cfg = getConfig(interaction.guildId, db);
+      const options = RANKS.filter(r => cfg.ranks[r.value]?.roleId).map(r => ({ label: r.label, value: r.value }));
+      if (!options.length) return interaction.reply({ content: 'O sistema ainda não foi configurado. Avise a administração.', flags: MessageFlags.Ephemeral });
+      const menu = new StringSelectMenuBuilder().setCustomId('registration:rank').setPlaceholder('Escolha a patente/cargo').addOptions(options);
+      return interaction.reply({ content: '**Polícia Federal — escolha a patente/cargo:**', components: [new ActionRowBuilder().addComponents(menu)], flags: MessageFlags.Ephemeral });
+    }
+    if (interaction.isStringSelectMenu() && interaction.customId === 'registration:rank') {
+      const rank = rankByValue(interaction.values[0]);
+      const modal = new ModalBuilder().setCustomId(`registration:form:${rank.value}`).setTitle('HDPOL | Registro');
+      const qra = new TextInputBuilder().setCustomId('qra').setLabel('QRA').setPlaceholder('Ex.: SAÍK SEVEN\'ONE').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(40);
+      const pass = new TextInputBuilder().setCustomId('passport').setLabel('Passaporte').setPlaceholder('Ex.: 36006').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20);
+      modal.addComponents(new ActionRowBuilder().addComponents(qra), new ActionRowBuilder().addComponents(pass));
+      return interaction.showModal(modal);
+    }
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('registration:form:')) {
+      const rankValue = interaction.customId.split(':')[2]; const rank = rankByValue(rankValue);
+      const db = readDB(); const cfg = getConfig(interaction.guildId, db);
+      if (!cfg.reviewChannelId) return interaction.reply({ content: 'A equipe ainda não configurou o canal de análise.', flags: MessageFlags.Ephemeral });
+      const pending = Object.values(db.applications).some(a => a.guildId === interaction.guildId && a.userId === interaction.user.id && a.status === 'pending');
+      if (pending) return interaction.reply({ content: 'Você já tem uma solicitação aguardando análise.', flags: MessageFlags.Ephemeral });
+      const qra = clean(interaction.fields.getTextInputValue('qra'), 40);
+      const passport = clean(interaction.fields.getTextInputValue('passport'), 20);
+      const channel = await interaction.guild.channels.fetch(cfg.reviewChannelId).catch(() => null);
+      if (!channel || !channel.isTextBased()) return interaction.reply({ content: 'Canal de análise inválido. Avise a administração.', flags: MessageFlags.Ephemeral });
+      const id = makeId();
+      const app = { id, guildId: interaction.guildId, userId: interaction.user.id, qra, passport, rank: rankValue, rankLabel: rank.label, status: 'pending', createdAt: new Date().toISOString() };
+      const embed = new EmbedBuilder().setColor(0xD69A35).setTitle('HDPOL | Nova solicitação de registro')
+        .setThumbnail(interaction.user.displayAvatarURL())
+        .addFields(
+          { name: 'Candidato', value: `${interaction.user} (\`${interaction.user.id}\`)` },
+          { name: 'Corporação', value: 'Polícia Federal', inline: true },
+          { name: 'Patente/Cargo', value: rank.label, inline: true },
+          { name: 'QRA', value: qra, inline: true }, { name: 'Passaporte', value: passport, inline: true },
+          { name: 'Apelido após aprovação', value: `\`${nicknameFor(cfg, rankValue, qra, passport)}\`` }
+        ).setFooter({ text: `Solicitação ${id}` }).setTimestamp();
+      const buttons = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`application:approve:${id}`).setLabel('Aprovar').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`application:reject:${id}`).setLabel('Reprovar').setStyle(ButtonStyle.Danger)
+      );
+      const reviewMessage = await channel.send({ embeds: [embed], components: [buttons] });
+      app.reviewMessageId = reviewMessage.id; app.reviewChannelId = channel.id;
+      db.applications[id] = app; writeDB(db);
+      return interaction.reply({ embeds: [new EmbedBuilder().setColor(0x3BA55C).setTitle('HDPOL | Registro enviado').setDescription('Sua solicitação foi enviada para aprovação da equipe responsável. Você será notificado quando houver uma decisão.').addFields({ name: 'Patente/Cargo', value: rank.label })], flags: MessageFlags.Ephemeral });
+    }
+
+    if (interaction.isButton() && interaction.customId.startsWith('application:')) {
+      const [, action, id] = interaction.customId.split(':'); const db = readDB(); const app = db.applications[id];
+      if (!app || app.status !== 'pending') return interaction.reply({ content: 'Solicitação inexistente ou já analisada.', flags: MessageFlags.Ephemeral });
+      const cfg = getConfig(app.guildId, db);
+      if (!canReview(interaction.member, cfg)) return interaction.reply({ content: 'Você não tem permissão para analisar solicitações.', flags: MessageFlags.Ephemeral });
+      if (action === 'approve') {
+        const rank = rankByValue(app.rank); const roleId = cfg.ranks[app.rank]?.roleId;
+        if (!roleId) return interaction.reply({ content: 'O cargo desta patente ainda não foi criado/configurado. Abra /configurar.', flags: MessageFlags.Ephemeral });
+        const member = await interaction.guild.members.fetch(app.userId).catch(() => null);
+        if (!member) return interaction.reply({ content: 'O candidato não está mais no servidor.', flags: MessageFlags.Ephemeral });
+        const allRankIds = RANKS.map(r => cfg.ranks[r.value]?.roleId).filter(Boolean);
+        const oldRoles = member.roles.cache.filter(r => allRankIds.includes(r.id));
+        if (oldRoles.size) await member.roles.remove(oldRoles);
+        await member.roles.add(roleId);
+        if (cfg.baseRoleId) await member.roles.add(cfg.baseRoleId);
+        await member.setNickname(nicknameFor(cfg, app.rank, app.qra, app.passport));
+        app.status = 'approved'; app.reviewerId = interaction.user.id; app.reviewedAt = new Date().toISOString(); writeDB(db);
+        const done = EmbedBuilder.from(interaction.message.embeds[0]).setColor(0x3BA55C).addFields({ name: 'Resultado', value: `Aprovado por ${interaction.user}` });
+        await interaction.message.edit({ embeds: [done], components: [] });
+        await member.send(`Sua solicitação para a HDPOL foi **aprovada**! Patente: **${rank.label}**.`).catch(() => {});
+        return interaction.reply({ content: `Solicitação aprovada. Cargo e apelido atualizados para ${member}.`, flags: MessageFlags.Ephemeral });
+      }
+      if (action === 'reject') {
+        const modal = new ModalBuilder().setCustomId(`application:reject_reason:${id}`).setTitle('Reprovar solicitação');
+        const reason = new TextInputBuilder().setCustomId('reason').setLabel('Motivo da reprovação').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(500);
+        modal.addComponents(new ActionRowBuilder().addComponents(reason));
+        return interaction.showModal(modal);
+      }
+    }
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('application:reject_reason:')) {
+      const id = interaction.customId.split(':')[2]; const db = readDB(); const app = db.applications[id];
+      if (!app || app.status !== 'pending') return interaction.reply({ content: 'Solicitação inexistente ou já analisada.', flags: MessageFlags.Ephemeral });
+      const cfg = getConfig(app.guildId, db);
+      if (!canReview(interaction.member, cfg)) return interaction.reply({ content: 'Você não tem permissão para analisar solicitações.', flags: MessageFlags.Ephemeral });
+      const reason = clean(interaction.fields.getTextInputValue('reason'), 500);
+      app.status = 'rejected'; app.reason = reason; app.reviewerId = interaction.user.id; app.reviewedAt = new Date().toISOString(); writeDB(db);
+      const channel = await interaction.guild.channels.fetch(app.reviewChannelId).catch(() => null);
+      const message = channel ? await channel.messages.fetch(app.reviewMessageId).catch(() => null) : null;
+      if (message) await message.edit({ embeds: [EmbedBuilder.from(message.embeds[0]).setColor(0xED4245).addFields({ name: 'Resultado', value: `Reprovado por ${interaction.user}\n**Motivo:** ${reason}` })], components: [] });
+      const member = await interaction.guild.members.fetch(app.userId).catch(() => null);
+      if (member) await member.send(`Sua solicitação para a HDPOL foi **reprovada**.\nMotivo: ${reason}`).catch(() => {});
+      return interaction.reply({ content: 'Solicitação reprovada. O candidato será avisado por mensagem privada, se puder recebê-la.', flags: MessageFlags.Ephemeral });
+    }
+  } catch (error) {
+    console.error('Erro em interação:', error);
+    if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
+      await interaction.reply({ content: 'Ocorreu um erro. Confira as permissões do bot e avise a administração.', flags: MessageFlags.Ephemeral }).catch(() => {});
+    }
+  }
+});
+client.login(process.env.DISCORD_TOKEN);
