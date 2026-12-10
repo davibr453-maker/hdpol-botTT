@@ -3,7 +3,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
   StringSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
-  ChannelSelectMenuBuilder, RoleSelectMenuBuilder, UserSelectMenuBuilder, ChannelType,
+  ChannelSelectMenuBuilder, RoleSelectMenuBuilder, ChannelType,
   MessageFlags, PermissionFlagsBits
 } = require('discord.js');
 const fs = require('node:fs');
@@ -17,14 +17,36 @@ if (!process.env.DISCORD_TOKEN) {
 
 const BRAND = 'Polícia Federal | Central de Registro';
 const RANKS = [
-  { value: "recruta", label: "Recruta", defaultPrefix: "REC" },
-  { value: "agente_formacao", label: "Agente em Formação", defaultPrefix: "AEF" },
-  { value: 'cadete', label: 'Cadete', color: 0x7F8C8D, defaultPrefix: 'CAD' },
-  { value: 'agente_informacao', label: 'Agente de Informação', color: 0x3498DB, defaultPrefix: 'AINF' },
-  { value: 'agente_junior', label: 'Agente Júnior', color: 0x2ECC71, defaultPrefix: 'AJ' },
-  { value: 'agente_senior', label: 'Agente Sênior', color: 0x1F8B4C, defaultPrefix: 'AS' },
-  { value: 'agente_especial', label: 'Agente Especial', color: 0x9B59B6, defaultPrefix: 'AE' },
-  { value: 'agente_formado', label: 'Agente Formado', color: 0xD4AC0D, defaultPrefix: 'AF' },
+  {
+    "value": "recruta",
+    "label": "Recruta",
+    "defaultPrefix": "RCT"
+  },
+  {
+    "value": "cadete",
+    "label": "Cadete",
+    "defaultPrefix": "CDT"
+  },
+  {
+    "value": "agente_formacao",
+    "label": "Agente em Formação",
+    "defaultPrefix": "AGT-F"
+  },
+  {
+    "value": "agente_junior",
+    "label": "Agente Júnior",
+    "defaultPrefix": "AGT-J"
+  },
+  {
+    "value": "agente_senior",
+    "label": "Agente Sênior",
+    "defaultPrefix": "AGT-S"
+  },
+  {
+    "value": "agente_especial",
+    "label": "Agente Especial",
+    "defaultPrefix": "AGT-E"
+  }
 ];
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'hdpol-data.json');
@@ -37,7 +59,7 @@ function readDB() {
 function writeDB(db) { const tmp = DB_FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(db, null, 2)); fs.renameSync(tmp, DB_FILE); }
 function defaultConfig(guildId) {
   return {
-    guildId, reviewChannelId: null, registrationChannelId: null,
+    guildId, prefixVersion: 32, reviewChannelId: null, registrationChannelId: null,
     reviewerRoleIds: [], baseRoleId: null,
     ranks: Object.fromEntries(RANKS.map(r => [r.value, { roleId: null, prefix: r.defaultPrefix }])),
     nicknameFormat: '{prefix} | {qra} | {passaporte}',
@@ -47,6 +69,14 @@ function defaultConfig(guildId) {
 function getConfig(guildId, db = readDB()) {
   if (!db.guilds[guildId]) db.guilds[guildId] = defaultConfig(guildId);
   const cfg = db.guilds[guildId];
+  if (cfg.prefixVersion !== 32) {
+    cfg.ranks ||= {};
+    for (const r of RANKS) {
+      cfg.ranks[r.value] ||= { roleId: null };
+      cfg.ranks[r.value].prefix = r.defaultPrefix;
+    }
+    cfg.prefixVersion = 32;
+  }
   for (const r of RANKS) {
     if (!cfg.ranks) cfg.ranks = {};
     if (!cfg.ranks[r.value]) cfg.ranks[r.value] = { roleId: null, prefix: r.defaultPrefix };
@@ -113,8 +143,7 @@ function registrationPayload() {
 }
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] });
 const commands = [
-  new SlashCommandBuilder().setName('hdpol').setDescription('Configura a presença da Academia de Formação.').setDMPermission(false).toJSON(),
-  new SlashCommandBuilder().setName('painel-admin').setDescription('Abre o painel administrativo da Polícia Federal.').setDMPermission(false).toJSON()
+  new SlashCommandBuilder().setName('painel-set').setDescription('Abre o painel administrativo da Polícia Federal.').setDMPermission(false).toJSON()
 ];
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
@@ -126,73 +155,11 @@ client.once('ready', async () => {
   catch (e) { console.error('Falha ao registrar comandos:', e); }
 });
 
-const attendanceDrafts = new Map();
-const privateReply = (i, content) => i.reply({content, flags: MessageFlags.Ephemeral, allowedMentions:{parse:[]}});
-function academyConfig(db, guildId) {
-  const cfg = getConfig(guildId, db);
-  return cfg.academy ||= {panelChannelId:null, logChannelId:null, instructorRoles:[]};
-}
-function academyPanel(cfg) {
-  return {embeds:[new EmbedBuilder().setColor(0x248046).setTitle('Polícia Federal | HDPOL').setDescription('Academia de Formação • Administração de presença').addFields({name:'Canal do painel',value:cfg.panelChannelId?`<#${cfg.panelChannelId}>`:'Não definido'},{name:'Canal de presença',value:cfg.logChannelId?`<#${cfg.logChannelId}>`:'Não definido'},{name:'Cargos de instrutor',value:cfg.instructorRoles.map(x=>`<@&${x}>`).join(', ')||'Qualquer membro humano'})],components:[new ActionRowBuilder().addComponents(...[['panel','Canal do painel'],['log','Canal de presença'],['roles','Instrutores'],['publish','Publicar painel']].map(([id,label])=>new ButtonBuilder().setCustomId('academy:admin:'+id).setLabel(label).setStyle(id==='publish'?ButtonStyle.Success:ButtonStyle.Secondary)))]};
-}
-async function handleAcademy(i) {
-  const command=i.isChatInputCommand() && i.commandName==='hdpol';
-  if (!command && !i.customId?.startsWith('academy:')) return false;
-  if (!i.guild) {await privateReply(i,'Use no servidor.');return true;}
-  const id=i.customId||'';
-  if (command || id.startsWith('academy:admin:')) {
-    if (!isAdmin(i.member)) {await privateReply(i,'Somente administradores podem configurar a academia.');return true;}
-    const db=readDB(), cfg=academyConfig(db,i.guildId);
-    if(command){writeDB(db);await i.reply({...academyPanel(cfg),flags:MessageFlags.Ephemeral});return true;}
-    const action=id.split(':')[2];
-    if(i.isButton() && ['panel','log'].includes(action)) {
-      await i.reply({content:'Selecione o canal:',components:[new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder().setCustomId('academy:admin:set_'+action).addChannelTypes(ChannelType.GuildText))],flags:MessageFlags.Ephemeral});
-    } else if(i.isChannelSelectMenu() && ['set_panel','set_log'].includes(action)) {
-      cfg[action==='set_panel'?'panelChannelId':'logChannelId']=i.values[0];writeDB(db);await i.update({content:'Canal salvo.',...academyPanel(cfg)});
-    } else if(i.isButton() && action==='roles') {
-      await i.reply({content:'Selecione os cargos autorizados de instrutor (vazio = qualquer membro humano).',components:[new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId('academy:admin:set_roles').setMinValues(0).setMaxValues(10))],flags:MessageFlags.Ephemeral});
-    } else if(i.isRoleSelectMenu() && action==='set_roles') {
-      cfg.instructorRoles=i.values.filter(x=>x!==i.guildId);writeDB(db);await i.update({content:'Instrutores salvos.',...academyPanel(cfg)});
-    } else if(i.isButton() && action==='publish') {
-      if(!cfg.panelChannelId||!cfg.logChannelId){await privateReply(i,'Configure os dois canais primeiro.');return true;}
-      await i.deferReply({flags:MessageFlags.Ephemeral});
-      const ch=await i.guild.channels.fetch(cfg.panelChannelId);
-      await ch.send({embeds:[new EmbedBuilder().setColor(0x248046).setTitle('Polícia Federal | Central de Presença').setDescription('Academia de Formação\nRegistre seu QRA, os cursos realizados e o instrutor responsável.').setFooter({text:'HDPOL • Academia de Formação'})],components:[new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('academy:start').setLabel('Marcar presença').setStyle(ButtonStyle.Success).setEmoji('📋'))]});
-      await i.editReply('Painel publicado.');
-    }
-    return true;
-  }
-  const cfg=academyConfig(readDB(),i.guildId);
-  if(!cfg.logChannelId){await privateReply(i,'Canal de presença ainda não configurado.');return true;}
-  if(i.isButton() && id==='academy:start') {
-    await i.showModal(new ModalBuilder().setCustomId('academy:form').setTitle('Registro de presença').addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('qra').setLabel('QRA').setStyle(TextInputStyle.Short).setMaxLength(80).setRequired(true)),new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('courses').setLabel('Cursos realizados').setStyle(TextInputStyle.Paragraph).setMaxLength(900).setRequired(true))));
-  } else if(i.isModalSubmit() && id==='academy:form') {
-    const qra=clean(i.fields.getTextInputValue('qra')), courses=i.fields.getTextInputValue('courses').trim();
-    if(!qra||!courses){await privateReply(i,'Preencha todos os campos.');return true;}
-    for(const [k,v] of attendanceDrafts) if(v.expires<Date.now()) attendanceDrafts.delete(k);
-    const key=makeId(); attendanceDrafts.set(key,{qra,courses,user:i.user.id,guild:i.guildId,expires:Date.now()+900000});
-    await i.reply({content:'Selecione o instrutor responsável:',components:[new ActionRowBuilder().addComponents(new UserSelectMenuBuilder().setCustomId('academy:instructor:'+key).setPlaceholder('Marcar instrutor'))],flags:MessageFlags.Ephemeral});
-  } else if(i.isUserSelectMenu() && id.startsWith('academy:instructor:')) {
-    const key=id.split(':')[2], draft=attendanceDrafts.get(key);
-    if(!draft||draft.user!==i.user.id||draft.guild!==i.guildId||draft.expires<Date.now()||draft.busy){await privateReply(i,'Registro expirado ou em processamento.');return true;}
-    draft.busy=true;
-    try {
-      await i.deferUpdate();
-      const instructor=await i.guild.members.fetch(i.values[0]);
-      if(instructor.user.bot||instructor.id===i.user.id||(cfg.instructorRoles.length&&!cfg.instructorRoles.some(r=>instructor.roles.cache.has(r)))) {await i.editReply({content:'Instrutor inválido. Selecione outro membro autorizado.'});return true;}
-      const channel=await i.guild.channels.fetch(cfg.logChannelId);
-      await channel.send({content:`Instrutor: <@${instructor.id}>`,allowedMentions:{parse:[],users:[instructor.id]},embeds:[new EmbedBuilder().setColor(0x248046).setTitle('📋 Registro de Presença').addFields({name:'QRA',value:draft.qra},{name:'Cursos realizados',value:draft.courses},{name:'Instrutor',value:`<@${instructor.id}>`},{name:'Participante',value:`<@${i.user.id}>`},{name:'Status',value:'Presença registrada automaticamente • Autodeclaração'}).setTimestamp().setFooter({text:'Polícia Federal | HDPOL • Academia de Formação'})]});
-      attendanceDrafts.delete(key);await i.editReply({content:'✅ Presença registrada com sucesso!',components:[]});
-    } catch(e){console.error('Presença:',e);await i.editReply({content:'Não foi possível concluir. Confira o canal de presença antes de tentar novamente.'}).catch(()=>{});} finally {draft.busy=false;}
-  }
-  return true;
-}
-
 client.on('interactionCreate', async interaction => {
   try {
-    if (await handleAcademy(interaction)) return;
+
     if (interaction.isChatInputCommand()) {
-      if (interaction.commandName !== "painel-admin") return;
+      if (interaction.commandName !== "painel-set") return;
       if (!interaction.guild || !isAdmin(interaction.member)) {
         return interaction.reply({ content: 'Somente administradores do servidor podem abrir este painel.', flags: MessageFlags.Ephemeral });
       }
@@ -364,8 +331,10 @@ client.on('interactionCreate', async interaction => {
       const cfg = getConfig(app.guildId, db);
       if (!canReview(interaction.member, cfg)) return interaction.reply({ content: 'Você não tem permissão para analisar solicitações.', flags: MessageFlags.Ephemeral });
       if (action === 'approve') {
-        const rank = rankByValue(app.rank); const roleId = cfg.ranks[app.rank]?.roleId;
-        if (!roleId) return interaction.reply({ content: 'O cargo desta patente ainda não foi criado/configurado. Abra /painel-admin.', flags: MessageFlags.Ephemeral });
+        const rank = rankByValue(app.rank);
+        if (!rank) return interaction.reply({content:'Patente removida. Reprove esta solicitação e peça um novo registro.',flags:MessageFlags.Ephemeral});
+        const roleId = cfg.ranks[app.rank]?.roleId;
+        if (!roleId) return interaction.reply({ content: 'O cargo desta patente ainda não foi criado/configurado. Abra /painel-set.', flags: MessageFlags.Ephemeral });
         const member = await interaction.guild.members.fetch(app.userId).catch(() => null);
         if (!member) return interaction.reply({ content: 'O candidato não está mais no servidor.', flags: MessageFlags.Ephemeral });
         const targetRole = await interaction.guild.roles.fetch(roleId).catch(() => null);
